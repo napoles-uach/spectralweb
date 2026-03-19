@@ -1,0 +1,917 @@
+const state = {
+  stream: null,
+  liveMode: false,
+  source: "camera",
+  latestSpectrum: null,
+  animationFrame: null,
+  imageElement: null,
+  imageUrl: null,
+  calibration: {
+    active: false,
+    picking: false,
+    points: [],
+    slope: null,
+    intercept: null,
+  },
+  chartHover: null,
+  chartGeometry: null,
+};
+
+const elements = {
+  status: document.getElementById("status"),
+  sourceLabel: document.getElementById("sourceLabel"),
+  resolutionLabel: document.getElementById("resolutionLabel"),
+  peakLabel: document.getElementById("peakLabel"),
+  samplesMetric: document.getElementById("samplesMetric"),
+  peakMetric: document.getElementById("peakMetric"),
+  maxMetric: document.getElementById("maxMetric"),
+  meanMetric: document.getElementById("meanMetric"),
+  video: document.getElementById("video"),
+  uploadedPreview: document.getElementById("uploadedPreview"),
+  overlay: document.getElementById("overlay"),
+  chart: document.getElementById("chart"),
+  cameraSelect: document.getElementById("cameraSelect"),
+  startCameraBtn: document.getElementById("startCameraBtn"),
+  stopCameraBtn: document.getElementById("stopCameraBtn"),
+  captureBtn: document.getElementById("captureBtn"),
+  toggleLiveBtn: document.getElementById("toggleLiveBtn"),
+  imageInput: document.getElementById("imageInput"),
+  clearImageBtn: document.getElementById("clearImageBtn"),
+  exportCsvBtn: document.getElementById("exportCsvBtn"),
+  savePlotBtn: document.getElementById("savePlotBtn"),
+  bandY: document.getElementById("bandY"),
+  bandHeight: document.getElementById("bandHeight"),
+  xStart: document.getElementById("xStart"),
+  xEnd: document.getElementById("xEnd"),
+  smoothing: document.getElementById("smoothing"),
+  nmStart: document.getElementById("nmStart"),
+  nmEnd: document.getElementById("nmEnd"),
+  refWavelength1: document.getElementById("refWavelength1"),
+  refWavelength2: document.getElementById("refWavelength2"),
+  startCalibrationBtn: document.getElementById("startCalibrationBtn"),
+  resetCalibrationBtn: document.getElementById("resetCalibrationBtn"),
+  calibrationState: document.getElementById("calibrationState"),
+  calibrationHint: document.getElementById("calibrationHint"),
+  chartReadout: document.getElementById("chartReadout"),
+};
+
+const sampleCanvas = document.createElement("canvas");
+const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+const overlayCtx = elements.overlay.getContext("2d");
+const chartCtx = elements.chart.getContext("2d");
+
+function setStatus(message) {
+  elements.status.textContent = message;
+}
+
+function updateChartReadout(sample) {
+  if (!sample) {
+    elements.chartReadout.textContent = "Cursor: x -, y -, intensidad -, longitud -";
+    return;
+  }
+
+  elements.chartReadout.textContent =
+    `Cursor: x ${sample.pixel.toFixed(1)}, y ${sample.chartY.toFixed(1)}, ` +
+    `intensidad ${sample.intensity.toFixed(2)}, longitud ${sample.wavelength.toFixed(2)} nm`;
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function getNumericInput(element, fallback) {
+  const value = Number(element.value);
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function updateCalibrationUi() {
+  if (state.calibration.picking) {
+    elements.calibrationState.textContent = `Esperando ${2 - state.calibration.points.length} clic(s)`;
+    elements.calibrationHint.textContent =
+      "Haz clic sobre dos lineas conocidas del espectro, ya sea en la franja de la imagen o directamente en la grafica.";
+    elements.startCalibrationBtn.textContent = "Cancelar seleccion";
+    elements.resetCalibrationBtn.disabled = !state.calibration.active;
+    return;
+  }
+
+  if (state.calibration.active) {
+    const first = state.calibration.points[0];
+    const second = state.calibration.points[1];
+    elements.calibrationState.textContent = "Calibrado";
+    elements.calibrationHint.textContent = `Referencias en pixeles ${first.pixel.toFixed(1)} y ${second.pixel.toFixed(1)}.`;
+    elements.startCalibrationBtn.textContent = "Recalibrar";
+    elements.resetCalibrationBtn.disabled = false;
+    return;
+  }
+
+  elements.calibrationState.textContent = "Manual";
+  elements.calibrationHint.textContent =
+    "Captura un espectro, escribe dos longitudes conocidas y luego haz clic sobre esas dos lineas en la imagen o en la grafica.";
+  elements.startCalibrationBtn.textContent = "Seleccionar 2 lineas";
+  elements.resetCalibrationBtn.disabled = true;
+}
+
+function getBounds(width, height) {
+  const bandCenter = clamp(getNumericInput(elements.bandY, 50) / 100, 0.05, 0.95);
+  const bandHeight = clamp(getNumericInput(elements.bandHeight, 12) / 100, 0.02, 0.4);
+  const xStart = clamp(getNumericInput(elements.xStart, 5) / 100, 0, 0.95);
+  const xEnd = clamp(getNumericInput(elements.xEnd, 95) / 100, 0.05, 1);
+  const start = Math.min(xStart, xEnd - 0.02);
+  const end = Math.max(xEnd, start + 0.02);
+  const y = clamp((bandCenter - bandHeight / 2) * height, 0, height - 1);
+  const h = clamp(bandHeight * height, 2, height);
+  const x = clamp(start * width, 0, width - 2);
+  const w = clamp((end - start) * width, 2, width - x);
+
+  return {
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.round(w),
+    height: Math.round(h),
+  };
+}
+
+function drawOverlay() {
+  const width = elements.overlay.clientWidth;
+  const height = elements.overlay.clientHeight;
+
+  if (!width || !height) {
+    return;
+  }
+
+  if (elements.overlay.width !== width || elements.overlay.height !== height) {
+    elements.overlay.width = width;
+    elements.overlay.height = height;
+  }
+
+  const bounds = getBounds(width, height);
+
+  overlayCtx.clearRect(0, 0, width, height);
+  overlayCtx.fillStyle = "rgba(7, 17, 26, 0.38)";
+  overlayCtx.fillRect(0, 0, width, height);
+  overlayCtx.clearRect(bounds.x, bounds.y, bounds.width, bounds.height);
+
+  overlayCtx.strokeStyle = "rgba(130, 240, 255, 0.95)";
+  overlayCtx.lineWidth = 2;
+  overlayCtx.strokeRect(bounds.x, bounds.y, bounds.width, bounds.height);
+
+  overlayCtx.beginPath();
+  overlayCtx.moveTo(bounds.x, bounds.y + bounds.height / 2);
+  overlayCtx.lineTo(bounds.x + bounds.width, bounds.y + bounds.height / 2);
+  overlayCtx.strokeStyle = "rgba(255, 209, 102, 0.95)";
+  overlayCtx.stroke();
+
+  overlayCtx.fillStyle = "rgba(235, 244, 255, 0.9)";
+  overlayCtx.font = "12px sans-serif";
+  overlayCtx.fillText("Franja de muestreo", bounds.x + 10, Math.max(18, bounds.y - 8));
+
+  state.calibration.points.forEach((point, index) => {
+    const relative = point.relativePixel;
+    const x = bounds.x + relative * Math.max(1, bounds.width - 1);
+    overlayCtx.beginPath();
+    overlayCtx.moveTo(x, bounds.y);
+    overlayCtx.lineTo(x, bounds.y + bounds.height);
+    overlayCtx.strokeStyle = index === 0 ? "rgba(255, 107, 107, 0.95)" : "rgba(122, 229, 130, 0.95)";
+    overlayCtx.lineWidth = 2;
+    overlayCtx.stroke();
+    overlayCtx.fillText(`${point.wavelength.toFixed(1)} nm`, x + 6, bounds.y + 18 + index * 16);
+  });
+}
+
+function movingAverage(values, radius) {
+  if (radius <= 0) {
+    return values.slice();
+  }
+
+  const output = [];
+  for (let i = 0; i < values.length; i += 1) {
+    let total = 0;
+    let count = 0;
+    for (let j = i - radius; j <= i + radius; j += 1) {
+      if (j >= 0 && j < values.length) {
+        total += values[j];
+        count += 1;
+      }
+    }
+    output.push(total / count);
+  }
+  return output;
+}
+
+function getActiveSourceDimensions() {
+  if (state.source === "image" && state.imageElement) {
+    return {
+      width: state.imageElement.naturalWidth,
+      height: state.imageElement.naturalHeight,
+    };
+  }
+
+  return {
+    width: elements.video.videoWidth,
+    height: elements.video.videoHeight,
+  };
+}
+
+function wavelengthFromPixel(pixel, bounds) {
+  if (state.calibration.active && state.calibration.slope !== null && state.calibration.intercept !== null) {
+    return state.calibration.slope * pixel + state.calibration.intercept;
+  }
+
+  const nmStart = getNumericInput(elements.nmStart, 380);
+  const nmEnd = getNumericInput(elements.nmEnd, 740);
+  const span = nmEnd - nmStart || 1;
+  const fraction = bounds.width > 1 ? (pixel - bounds.x) / (bounds.width - 1) : 0;
+  return nmStart + fraction * span;
+}
+
+function rebuildCalibration() {
+  if (state.calibration.points.length !== 2) {
+    state.calibration.active = false;
+    state.calibration.slope = null;
+    state.calibration.intercept = null;
+    updateCalibrationUi();
+    return;
+  }
+
+  const [first, second] = state.calibration.points;
+  const pixelSpan = second.pixel - first.pixel;
+  if (Math.abs(pixelSpan) < 1e-6) {
+    setStatus("La calibracion necesita dos lineas en pixeles distintos.");
+    state.calibration.active = false;
+    state.calibration.slope = null;
+    state.calibration.intercept = null;
+    updateCalibrationUi();
+    return;
+  }
+
+  state.calibration.slope = (second.wavelength - first.wavelength) / pixelSpan;
+  state.calibration.intercept = first.wavelength - state.calibration.slope * first.pixel;
+  state.calibration.active = true;
+  updateCalibrationUi();
+}
+
+function sampleSpectrum() {
+  const { width, height } = getActiveSourceDimensions();
+  if (!width || !height) {
+    return null;
+  }
+
+  const bounds = getBounds(width, height);
+  sampleCanvas.width = width;
+  sampleCanvas.height = height;
+
+  if (state.source === "image" && state.imageElement) {
+    sampleCtx.drawImage(state.imageElement, 0, 0, width, height);
+  } else {
+    sampleCtx.drawImage(elements.video, 0, 0, width, height);
+  }
+
+  const pixels = sampleCtx.getImageData(bounds.x, bounds.y, bounds.width, bounds.height).data;
+  const reds = [];
+  const greens = [];
+  const blues = [];
+  const intensity = [];
+  const smoothRadius = getNumericInput(elements.smoothing, 3);
+
+  for (let x = 0; x < bounds.width; x += 1) {
+    let r = 0;
+    let g = 0;
+    let b = 0;
+
+    for (let y = 0; y < bounds.height; y += 1) {
+      const offset = (y * bounds.width + x) * 4;
+      r += pixels[offset];
+      g += pixels[offset + 1];
+      b += pixels[offset + 2];
+    }
+
+    r /= bounds.height;
+    g /= bounds.height;
+    b /= bounds.height;
+
+    reds.push(r);
+    greens.push(g);
+    blues.push(b);
+    intensity.push(0.2126 * r + 0.7152 * g + 0.0722 * b);
+  }
+
+  const redSmooth = movingAverage(reds, smoothRadius);
+  const greenSmooth = movingAverage(greens, smoothRadius);
+  const blueSmooth = movingAverage(blues, smoothRadius);
+  const intensitySmooth = movingAverage(intensity, smoothRadius);
+
+  const samples = intensitySmooth.map((value, index) => {
+    const pixel = bounds.x + index;
+    return {
+      pixel,
+      wavelength: wavelengthFromPixel(pixel, bounds),
+      r: redSmooth[index],
+      g: greenSmooth[index],
+      b: blueSmooth[index],
+      intensity: value,
+    };
+  });
+
+  return { bounds, samples };
+}
+
+function summarizeSpectrum(spectrum) {
+  const peak = spectrum.samples.reduce(
+    (best, sample) => (sample.intensity > best.intensity ? sample : best),
+    spectrum.samples[0]
+  );
+  const mean =
+    spectrum.samples.reduce((total, sample) => total + sample.intensity, 0) / spectrum.samples.length;
+
+  return {
+    peakWavelength: peak.wavelength,
+    peakIntensity: peak.intensity,
+    meanIntensity: mean,
+  };
+}
+
+function updateMetrics(spectrum) {
+  if (!spectrum) {
+    return;
+  }
+
+  const summary = summarizeSpectrum(spectrum);
+  elements.samplesMetric.textContent = String(spectrum.samples.length);
+  elements.peakMetric.textContent = `${summary.peakWavelength.toFixed(1)} nm`;
+  elements.maxMetric.textContent = summary.peakIntensity.toFixed(1);
+  elements.meanMetric.textContent = summary.meanIntensity.toFixed(1);
+  elements.peakLabel.textContent = `${summary.peakWavelength.toFixed(1)} nm`;
+  elements.exportCsvBtn.disabled = false;
+  elements.savePlotBtn.disabled = false;
+}
+
+function drawChart(spectrum) {
+  const width = elements.chart.width;
+  const height = elements.chart.height;
+  chartCtx.clearRect(0, 0, width, height);
+
+  chartCtx.fillStyle = "#08111c";
+  chartCtx.fillRect(0, 0, width, height);
+
+  if (!spectrum || !spectrum.samples.length) {
+    state.chartGeometry = null;
+    chartCtx.fillStyle = "rgba(235, 244, 255, 0.65)";
+    chartCtx.font = "20px sans-serif";
+    chartCtx.fillText("Captura un espectro para ver la grafica.", 42, 70);
+    return;
+  }
+
+  const padding = { top: 28, right: 26, bottom: 54, left: 56 };
+  const plotWidth = width - padding.left - padding.right;
+  const plotHeight = height - padding.top - padding.bottom;
+  const maxValue = Math.max(...spectrum.samples.map((sample) => Math.max(sample.r, sample.g, sample.b, sample.intensity)), 1);
+  const minNm = spectrum.samples[0].wavelength;
+  const maxNm = spectrum.samples[spectrum.samples.length - 1].wavelength;
+  state.chartGeometry = { padding, plotWidth, plotHeight, maxValue };
+
+  chartCtx.strokeStyle = "rgba(168, 191, 216, 0.2)";
+  chartCtx.lineWidth = 1;
+  for (let step = 0; step <= 5; step += 1) {
+    const y = padding.top + (plotHeight / 5) * step;
+    chartCtx.beginPath();
+    chartCtx.moveTo(padding.left, y);
+    chartCtx.lineTo(width - padding.right, y);
+    chartCtx.stroke();
+  }
+
+  for (let step = 0; step <= 6; step += 1) {
+    const x = padding.left + (plotWidth / 6) * step;
+    chartCtx.beginPath();
+    chartCtx.moveTo(x, padding.top);
+    chartCtx.lineTo(x, height - padding.bottom);
+    chartCtx.stroke();
+
+    const wavelength = minNm + ((maxNm - minNm) * step) / 6;
+    chartCtx.fillStyle = "rgba(235, 244, 255, 0.72)";
+    chartCtx.font = "13px sans-serif";
+    chartCtx.fillText(`${wavelength.toFixed(0)} nm`, x - 18, height - 22);
+  }
+
+  chartCtx.save();
+  chartCtx.beginPath();
+  chartCtx.rect(padding.left, padding.top, plotWidth, plotHeight);
+  chartCtx.clip();
+
+  const drawSeries = (key, color, lineWidth = 2) => {
+    chartCtx.beginPath();
+    spectrum.samples.forEach((sample, index) => {
+      const x = padding.left + (index / Math.max(1, spectrum.samples.length - 1)) * plotWidth;
+      const y = padding.top + (1 - sample[key] / maxValue) * plotHeight;
+      if (index === 0) {
+        chartCtx.moveTo(x, y);
+      } else {
+        chartCtx.lineTo(x, y);
+      }
+    });
+    chartCtx.strokeStyle = color;
+    chartCtx.lineWidth = lineWidth;
+    chartCtx.stroke();
+  };
+
+  drawSeries("r", "#ff6b6b", 1.8);
+  drawSeries("g", "#7ae582", 1.8);
+  drawSeries("b", "#66a6ff", 1.8);
+  drawSeries("intensity", "#f4f8ff", 2.6);
+
+  state.calibration.points.forEach((point, index) => {
+    const relative = point.relativePixel;
+    const x = padding.left + relative * plotWidth;
+    chartCtx.beginPath();
+    chartCtx.moveTo(x, padding.top);
+    chartCtx.lineTo(x, padding.top + plotHeight);
+    chartCtx.strokeStyle = index === 0 ? "rgba(255, 107, 107, 0.9)" : "rgba(122, 229, 130, 0.9)";
+    chartCtx.lineWidth = 1.5;
+    chartCtx.stroke();
+  });
+
+  chartCtx.restore();
+
+  chartCtx.fillStyle = "rgba(235, 244, 255, 0.78)";
+  chartCtx.font = "13px sans-serif";
+  chartCtx.fillText("Intensidad", 10, padding.top + 8);
+  chartCtx.fillText("Longitud de onda", width / 2 - 52, height - 10);
+
+  if (state.chartHover) {
+    const { sample, canvasX, canvasY } = state.chartHover;
+    chartCtx.beginPath();
+    chartCtx.moveTo(canvasX, padding.top);
+    chartCtx.lineTo(canvasX, padding.top + plotHeight);
+    chartCtx.moveTo(padding.left, canvasY);
+    chartCtx.lineTo(padding.left + plotWidth, canvasY);
+    chartCtx.strokeStyle = "rgba(255, 209, 102, 0.7)";
+    chartCtx.lineWidth = 1;
+    chartCtx.stroke();
+
+    chartCtx.beginPath();
+    chartCtx.arc(canvasX, canvasY, 4, 0, Math.PI * 2);
+    chartCtx.fillStyle = "#ffd166";
+    chartCtx.fill();
+
+    const tooltipLines = [
+      `x: ${sample.pixel.toFixed(1)}`,
+      `y: ${sample.intensity.toFixed(2)}`,
+      `nm: ${sample.wavelength.toFixed(2)}`,
+    ];
+    chartCtx.font = "12px sans-serif";
+    const tooltipWidth = 118;
+    const tooltipHeight = 56;
+    const tooltipX = Math.min(canvasX + 12, width - tooltipWidth - 8);
+    const tooltipY = Math.max(canvasY - tooltipHeight - 10, 8);
+    chartCtx.fillStyle = "rgba(7, 17, 26, 0.9)";
+    chartCtx.strokeStyle = "rgba(255, 209, 102, 0.75)";
+    chartCtx.lineWidth = 1;
+    chartCtx.beginPath();
+    chartCtx.roundRect(tooltipX, tooltipY, tooltipWidth, tooltipHeight, 10);
+    chartCtx.fill();
+    chartCtx.stroke();
+    chartCtx.fillStyle = "#f4f8ff";
+    tooltipLines.forEach((line, index) => {
+      chartCtx.fillText(line, tooltipX + 10, tooltipY + 18 + index * 14);
+    });
+
+    updateChartReadout({
+      pixel: sample.pixel,
+      chartY: sample.intensity,
+      intensity: sample.intensity,
+      wavelength: sample.wavelength,
+    });
+  } else {
+    updateChartReadout(null);
+  }
+}
+
+function refreshSpectrum() {
+  const spectrum = sampleSpectrum();
+  if (!spectrum) {
+    return;
+  }
+
+  state.latestSpectrum = spectrum;
+  updateMetrics(spectrum);
+  drawChart(spectrum);
+  drawOverlay();
+}
+
+function liveLoop() {
+  if (!state.liveMode) {
+    state.animationFrame = null;
+    return;
+  }
+
+  refreshSpectrum();
+  state.animationFrame = requestAnimationFrame(liveLoop);
+}
+
+async function populateCameras() {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cameras = devices.filter((device) => device.kind === "videoinput");
+    elements.cameraSelect.innerHTML = "";
+
+    cameras.forEach((camera, index) => {
+      const option = document.createElement("option");
+      option.value = camera.deviceId;
+      option.textContent = camera.label || `Camara ${index + 1}`;
+      elements.cameraSelect.appendChild(option);
+    });
+  } catch (error) {
+    setStatus(`No pude enumerar camaras: ${error.message}`);
+  }
+}
+
+async function startCamera(deviceId) {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setStatus("Este navegador no soporta acceso a camara.");
+    return;
+  }
+
+  try {
+    if (state.stream) {
+      state.stream.getTracks().forEach((track) => track.stop());
+    }
+
+    const constraints = {
+      video: deviceId ? { deviceId: { exact: deviceId } } : { facingMode: "environment" },
+      audio: false,
+    };
+
+    state.stream = await navigator.mediaDevices.getUserMedia(constraints);
+    elements.video.srcObject = state.stream;
+    await elements.video.play();
+    state.source = "camera";
+    clearImageState();
+    elements.uploadedPreview.hidden = true;
+    elements.video.hidden = false;
+    elements.sourceLabel.textContent = "Camara en vivo";
+    elements.resolutionLabel.textContent = `${elements.video.videoWidth} x ${elements.video.videoHeight}`;
+    elements.startCameraBtn.disabled = true;
+    elements.stopCameraBtn.disabled = false;
+    elements.clearImageBtn.disabled = true;
+    setStatus("Camara activa. Alinea el espectro horizontalmente dentro de la franja.");
+    drawOverlay();
+    await populateCameras();
+  } catch (error) {
+    setStatus(`No fue posible iniciar la camara: ${error.message}`);
+  }
+}
+
+function stopCamera() {
+  if (state.stream) {
+    state.stream.getTracks().forEach((track) => track.stop());
+    state.stream = null;
+  }
+
+  elements.video.srcObject = null;
+  elements.startCameraBtn.disabled = false;
+  elements.stopCameraBtn.disabled = true;
+
+  if (state.liveMode) {
+    toggleLiveMode(false);
+  }
+
+  if (state.source !== "image") {
+    elements.resolutionLabel.textContent = "Sin senal";
+    setStatus("Camara detenida.");
+  }
+}
+
+function toggleLiveMode(forceValue) {
+  state.liveMode = typeof forceValue === "boolean" ? forceValue : !state.liveMode;
+  elements.toggleLiveBtn.textContent = `Analisis en vivo: ${state.liveMode ? "encendido" : "apagado"}`;
+
+  if (state.liveMode) {
+    liveLoop();
+  } else if (state.animationFrame) {
+    cancelAnimationFrame(state.animationFrame);
+    state.animationFrame = null;
+  }
+}
+
+function exportCsv() {
+  if (!state.latestSpectrum) {
+    return;
+  }
+
+  const lines = ["pixel,wavelength_nm,intensity,red,green,blue"];
+  state.latestSpectrum.samples.forEach((sample) => {
+    lines.push(
+      [
+        sample.pixel,
+        sample.wavelength.toFixed(3),
+        sample.intensity.toFixed(3),
+        sample.r.toFixed(3),
+        sample.g.toFixed(3),
+        sample.b.toFixed(3),
+      ].join(",")
+    );
+  });
+
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `espectro-${Date.now()}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function savePlot() {
+  const url = elements.chart.toDataURL("image/png");
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `grafica-espectro-${Date.now()}.png`;
+  link.click();
+}
+
+function clearImageState() {
+  if (state.imageUrl) {
+    URL.revokeObjectURL(state.imageUrl);
+  }
+
+  state.imageElement = null;
+  state.imageUrl = null;
+  elements.uploadedPreview.src = "";
+}
+
+function loadImage(file) {
+  clearImageState();
+  const imageUrl = URL.createObjectURL(file);
+  const image = new Image();
+  image.onload = () => {
+    stopCamera();
+    state.source = "image";
+    state.imageElement = image;
+    state.imageUrl = imageUrl;
+    elements.uploadedPreview.src = imageUrl;
+    elements.uploadedPreview.hidden = false;
+    elements.video.hidden = true;
+    elements.sourceLabel.textContent = "Imagen cargada";
+    elements.resolutionLabel.textContent = `${image.naturalWidth} x ${image.naturalHeight}`;
+    elements.clearImageBtn.disabled = false;
+    setStatus("Imagen lista. Ajusta la franja y captura el espectro.");
+    drawOverlay();
+    refreshSpectrum();
+  };
+  image.src = imageUrl;
+}
+
+function clearImage() {
+  clearImageState();
+  state.source = "camera";
+  elements.uploadedPreview.hidden = true;
+  elements.video.hidden = false;
+  elements.clearImageBtn.disabled = true;
+  elements.imageInput.value = "";
+  elements.sourceLabel.textContent = "Camara en vivo";
+  elements.resolutionLabel.textContent = state.stream ? `${elements.video.videoWidth} x ${elements.video.videoHeight}` : "Sin senal";
+  drawOverlay();
+}
+
+function beginCalibrationPick() {
+  if (!state.latestSpectrum) {
+    setStatus("Primero captura un espectro para poder calibrarlo.");
+    return;
+  }
+
+  if (state.calibration.picking) {
+    state.calibration.picking = false;
+    state.calibration.points = state.calibration.active ? state.calibration.points.slice(0, 2) : [];
+    updateCalibrationUi();
+    drawOverlay();
+    return;
+  }
+
+  state.calibration.picking = true;
+  state.calibration.points = [];
+  updateCalibrationUi();
+  drawOverlay();
+  setStatus("Selecciona dos lineas conocidas sobre la imagen del espectro.");
+}
+
+function resetCalibration() {
+  state.calibration.active = false;
+  state.calibration.picking = false;
+  state.calibration.points = [];
+  state.calibration.slope = null;
+  state.calibration.intercept = null;
+  updateCalibrationUi();
+  refreshSpectrum();
+  setStatus("Calibracion eliminada. Se usa de nuevo el rango manual.");
+}
+
+function handleOverlayClick(event) {
+  if (!state.calibration.picking || !state.latestSpectrum) {
+    return;
+  }
+
+  const rect = elements.overlay.getBoundingClientRect();
+  const clickX = event.clientX - rect.left;
+  const clickY = event.clientY - rect.top;
+  const bounds = getBounds(rect.width, rect.height);
+
+  if (
+    clickX < bounds.x ||
+    clickX > bounds.x + bounds.width ||
+    clickY < bounds.y ||
+    clickY > bounds.y + bounds.height
+  ) {
+    setStatus("Haz clic dentro de la franja de muestreo.");
+    return;
+  }
+
+  const relative = clamp((clickX - bounds.x) / Math.max(1, bounds.width - 1), 0, 1);
+  const pixel = state.latestSpectrum.bounds.x + relative * Math.max(1, state.latestSpectrum.bounds.width - 1);
+  const wavelengthField = state.calibration.points.length === 0 ? elements.refWavelength1 : elements.refWavelength2;
+  const wavelength = getNumericInput(wavelengthField, 0);
+
+  state.calibration.points.push({
+    pixel,
+    relativePixel: relative,
+    wavelength,
+  });
+
+  if (state.calibration.points.length === 2) {
+    state.calibration.points.sort((a, b) => a.pixel - b.pixel);
+    state.calibration.picking = false;
+    rebuildCalibration();
+    refreshSpectrum();
+    setStatus("Calibracion aplicada con dos referencias.");
+    return;
+  }
+
+  updateCalibrationUi();
+  drawOverlay();
+  setStatus("Primera referencia registrada. Haz clic en la segunda linea.");
+}
+
+function sampleFromChartEvent(event) {
+  if (!state.latestSpectrum || !state.chartGeometry) {
+    return null;
+  }
+
+  const rect = elements.chart.getBoundingClientRect();
+  const scaleX = elements.chart.width / rect.width;
+  const scaleY = elements.chart.height / rect.height;
+  const canvasX = (event.clientX - rect.left) * scaleX;
+  const canvasY = (event.clientY - rect.top) * scaleY;
+  const { padding, plotWidth, plotHeight, maxValue } = state.chartGeometry;
+
+  if (
+    canvasX < padding.left ||
+    canvasX > padding.left + plotWidth ||
+    canvasY < padding.top ||
+    canvasY > padding.top + plotHeight
+  ) {
+    return null;
+  }
+
+  const fraction = clamp((canvasX - padding.left) / Math.max(1, plotWidth), 0, 1);
+  const sampleIndex = Math.round(fraction * Math.max(0, state.latestSpectrum.samples.length - 1));
+  const sample = state.latestSpectrum.samples[sampleIndex];
+  const intensityY = padding.top + (1 - sample.intensity / maxValue) * plotHeight;
+
+  return {
+    sample,
+    canvasX: padding.left + (sampleIndex / Math.max(1, state.latestSpectrum.samples.length - 1)) * plotWidth,
+    canvasY: intensityY,
+  };
+}
+
+function handleChartMove(event) {
+  const hover = sampleFromChartEvent(event);
+  state.chartHover = hover;
+  if (state.latestSpectrum) {
+    drawChart(state.latestSpectrum);
+  }
+}
+
+function handleChartLeave() {
+  state.chartHover = null;
+  if (state.latestSpectrum) {
+    drawChart(state.latestSpectrum);
+  } else {
+    updateChartReadout(null);
+  }
+}
+
+function handleChartClick(event) {
+  const hover = sampleFromChartEvent(event);
+  if (!hover) {
+    return;
+  }
+
+  state.chartHover = hover;
+
+  if (state.calibration.picking) {
+    const wavelengthField = state.calibration.points.length === 0 ? elements.refWavelength1 : elements.refWavelength2;
+    const wavelength = getNumericInput(wavelengthField, 0);
+    const bounds = state.latestSpectrum.bounds;
+    const relativePixel = bounds.width > 1 ? (hover.sample.pixel - bounds.x) / (bounds.width - 1) : 0;
+
+    state.calibration.points.push({
+      pixel: hover.sample.pixel,
+      relativePixel,
+      wavelength,
+    });
+
+    if (state.calibration.points.length === 2) {
+      state.calibration.points.sort((a, b) => a.pixel - b.pixel);
+      state.calibration.picking = false;
+      rebuildCalibration();
+      refreshSpectrum();
+      setStatus("Calibracion aplicada desde la grafica.");
+      return;
+    }
+
+    updateCalibrationUi();
+    drawOverlay();
+    drawChart(state.latestSpectrum);
+    setStatus("Primer punto tomado desde la grafica. Haz clic en el segundo pico.");
+    return;
+  }
+
+  updateChartReadout({
+    pixel: hover.sample.pixel,
+    chartY: hover.sample.intensity,
+    intensity: hover.sample.intensity,
+    wavelength: hover.sample.wavelength,
+  });
+  setStatus(
+    `Punto seleccionado: pixel ${hover.sample.pixel.toFixed(1)}, intensidad ${hover.sample.intensity.toFixed(2)}, longitud ${hover.sample.wavelength.toFixed(2)} nm.`
+  );
+  drawChart(state.latestSpectrum);
+}
+
+function bindEvents() {
+  elements.startCameraBtn.addEventListener("click", () => startCamera(elements.cameraSelect.value));
+  elements.stopCameraBtn.addEventListener("click", stopCamera);
+  elements.captureBtn.addEventListener("click", refreshSpectrum);
+  elements.toggleLiveBtn.addEventListener("click", () => toggleLiveMode());
+  elements.exportCsvBtn.addEventListener("click", exportCsv);
+  elements.savePlotBtn.addEventListener("click", savePlot);
+  elements.clearImageBtn.addEventListener("click", clearImage);
+  elements.startCalibrationBtn.addEventListener("click", beginCalibrationPick);
+  elements.resetCalibrationBtn.addEventListener("click", resetCalibration);
+  elements.overlay.addEventListener("click", handleOverlayClick);
+  elements.chart.addEventListener("mousemove", handleChartMove);
+  elements.chart.addEventListener("mouseleave", handleChartLeave);
+  elements.chart.addEventListener("click", handleChartClick);
+
+  elements.cameraSelect.addEventListener("change", () => {
+    if (state.stream) {
+      startCamera(elements.cameraSelect.value);
+    }
+  });
+
+  [
+    elements.bandY,
+    elements.bandHeight,
+    elements.xStart,
+    elements.xEnd,
+    elements.smoothing,
+    elements.nmStart,
+    elements.nmEnd,
+  ].forEach((input) => {
+    input.addEventListener("input", () => {
+      drawOverlay();
+      if (state.latestSpectrum) {
+        refreshSpectrum();
+      }
+    });
+  });
+
+  [elements.refWavelength1, elements.refWavelength2].forEach((input) => {
+    input.addEventListener("input", () => {
+      if (state.calibration.active && state.calibration.points.length === 2) {
+        state.calibration.points[0].wavelength = getNumericInput(elements.refWavelength1, 0);
+        state.calibration.points[1].wavelength = getNumericInput(elements.refWavelength2, 0);
+        rebuildCalibration();
+        refreshSpectrum();
+      }
+    });
+  });
+
+  elements.imageInput.addEventListener("change", (event) => {
+    const [file] = event.target.files;
+    if (file) {
+      loadImage(file);
+    }
+  });
+
+  window.addEventListener("resize", drawOverlay);
+  elements.video.addEventListener("loadedmetadata", () => {
+    elements.resolutionLabel.textContent = `${elements.video.videoWidth} x ${elements.video.videoHeight}`;
+    drawOverlay();
+  });
+}
+
+bindEvents();
+updateCalibrationUi();
+drawOverlay();
+drawChart(null);
+populateCameras();

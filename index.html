@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EspectroLab</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <section class="hero card">
+        <div class="hero-copy">
+          <p class="eyebrow">Laboratorio visual</p>
+          <h1>EspectroLab</h1>
+          <p class="hero-text">
+            Captura espectros con la camara, extrae el perfil RGB de una franja y grafica la intensidad para
+            prototipos de espectrometros escolares.
+          </p>
+          <p class="status" id="status">Listo para iniciar la camara.</p>
+        </div>
+        <div class="hero-stats">
+          <div class="stat-card">
+            <span class="stat-label">Fuente</span>
+            <strong id="sourceLabel">Camara en vivo</strong>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Resolucion</span>
+            <strong id="resolutionLabel">Sin senal</strong>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Pico</span>
+            <strong id="peakLabel">-</strong>
+          </div>
+        </div>
+      </section>
+
+      <section class="layout">
+        <section class="card viewer-card">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Captura</p>
+              <h2>Vista del espectro</h2>
+            </div>
+            <div class="actions">
+              <button class="btn btn-primary" id="startCameraBtn">Iniciar camara</button>
+              <button class="btn" id="stopCameraBtn" disabled>Detener</button>
+            </div>
+          </div>
+
+          <div class="viewer-frame">
+            <video id="video" playsinline muted></video>
+            <img id="uploadedPreview" alt="Imagen cargada para analisis" hidden />
+            <canvas id="overlay"></canvas>
+          </div>
+
+          <div class="control-grid">
+            <label class="field">
+              <span>Camara</span>
+              <select id="cameraSelect"></select>
+            </label>
+            <label class="field">
+              <span>Franja vertical (%)</span>
+              <input id="bandY" type="range" min="5" max="95" value="50" />
+            </label>
+            <label class="field">
+              <span>Grosor de franja (%)</span>
+              <input id="bandHeight" type="range" min="2" max="40" value="12" />
+            </label>
+            <label class="field">
+              <span>Inicio horizontal (%)</span>
+              <input id="xStart" type="range" min="0" max="95" value="5" />
+            </label>
+            <label class="field">
+              <span>Fin horizontal (%)</span>
+              <input id="xEnd" type="range" min="5" max="100" value="95" />
+            </label>
+            <label class="field">
+              <span>Suavizado</span>
+              <input id="smoothing" type="range" min="0" max="12" value="3" />
+            </label>
+          </div>
+
+          <div class="actions">
+            <button class="btn btn-primary" id="captureBtn">Capturar espectro</button>
+            <button class="btn" id="toggleLiveBtn">Analisis en vivo: apagado</button>
+            <label class="btn upload-btn">
+              <input id="imageInput" type="file" accept="image/*" />
+              Cargar imagen
+            </label>
+            <button class="btn" id="clearImageBtn" disabled>Quitar imagen</button>
+          </div>
+        </section>
+
+        <aside class="sidebar">
+          <section class="card">
+            <div class="section-head compact">
+              <div>
+                <p class="eyebrow">Calibracion</p>
+                <h2>Eje espectral</h2>
+              </div>
+            </div>
+            <div class="stack">
+              <label class="field">
+                <span>Longitud inicial (nm)</span>
+                <input id="nmStart" type="number" min="200" max="1200" value="380" />
+              </label>
+              <label class="field">
+                <span>Longitud final (nm)</span>
+                <input id="nmEnd" type="number" min="200" max="1200" value="740" />
+              </label>
+              <p class="helper">
+                Ajusta estos limites segun tu rendija, red de difraccion o referencia conocida.
+              </p>
+            </div>
+            <div class="calibration-block">
+              <div class="calibration-head">
+                <strong>Calibracion con referencia</strong>
+                <span id="calibrationState">Manual</span>
+              </div>
+              <div class="stack">
+                <label class="field">
+                  <span>Referencia 1 (nm)</span>
+                  <input id="refWavelength1" type="number" min="200" max="1200" value="436" />
+                </label>
+                <label class="field">
+                  <span>Referencia 2 (nm)</span>
+                  <input id="refWavelength2" type="number" min="200" max="1200" value="546" />
+                </label>
+                <div class="actions vertical">
+                  <button class="btn" id="startCalibrationBtn">Seleccionar 2 lineas</button>
+                  <button class="btn" id="resetCalibrationBtn" disabled>Quitar calibracion</button>
+                </div>
+                <p class="helper" id="calibrationHint">
+                  Captura un espectro, escribe dos longitudes conocidas y luego haz clic sobre esas dos lineas en la imagen o en la grafica.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="section-head compact">
+              <div>
+                <p class="eyebrow">Lectura</p>
+                <h2>Resumen</h2>
+              </div>
+            </div>
+            <dl class="metrics" id="metrics">
+              <div>
+                <dt>Muestras</dt>
+                <dd id="samplesMetric">0</dd>
+              </div>
+              <div>
+                <dt>Centro de pico</dt>
+                <dd id="peakMetric">-</dd>
+              </div>
+              <div>
+                <dt>Intensidad maxima</dt>
+                <dd id="maxMetric">-</dd>
+              </div>
+              <div>
+                <dt>Promedio</dt>
+                <dd id="meanMetric">-</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="card">
+            <div class="section-head compact">
+              <div>
+                <p class="eyebrow">Salida</p>
+                <h2>Exportacion</h2>
+              </div>
+            </div>
+            <div class="actions vertical">
+              <button class="btn" id="exportCsvBtn" disabled>Exportar CSV</button>
+              <button class="btn" id="savePlotBtn" disabled>Guardar grafica PNG</button>
+            </div>
+          </section>
+        </aside>
+      </section>
+
+      <section class="card chart-card">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Analisis</p>
+            <h2>Grafica del espectro</h2>
+          </div>
+          <div class="legend">
+            <span><i class="dot white"></i> Intensidad</span>
+            <span><i class="dot red"></i> Rojo</span>
+            <span><i class="dot green"></i> Verde</span>
+            <span><i class="dot blue"></i> Azul</span>
+          </div>
+        </div>
+        <div class="chart-readout" id="chartReadout">
+          Cursor: x -, y -, intensidad -, longitud -
+        </div>
+        <canvas id="chart" width="1280" height="500"></canvas>
+      </section>
+    </main>
+
+    <script src="app.js"></script>
+  </body>
+</html>
