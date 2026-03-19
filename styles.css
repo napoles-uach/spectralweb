@@ -198,6 +198,41 @@ h2 {
   margin-top: 18px;
 }
 
+.orientation-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.orientation-label {
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.segmented-control {
+  display: inline-flex;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(243, 248, 255, 0.08);
+  border: 1px solid var(--border);
+}
+
+.segment-btn {
+  min-height: 38px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.segment-btn.is-active {
+  background: linear-gradient(135deg, rgba(130, 240, 255, 0.3), rgba(102, 166, 255, 0.3));
+  color: var(--text);
+}
+
 .field {
   display: grid;
   gap: 8px;

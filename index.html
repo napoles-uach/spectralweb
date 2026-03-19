@@ -53,25 +53,34 @@
             <canvas id="overlay"></canvas>
           </div>
 
+          <div class="orientation-bar">
+            <span class="orientation-label">Perfil:</span>
+            <div class="segmented-control" id="orientationToggle">
+              <button class="segment-btn is-active" type="button" data-orientation="horizontal">Horizontal</button>
+              <button class="segment-btn" type="button" data-orientation="vertical">Vertical</button>
+            </div>
+          </div>
+
           <div class="control-grid">
             <label class="field">
               <span>Camara</span>
               <select id="cameraSelect"></select>
             </label>
+            <input id="orientation" type="hidden" value="horizontal" />
             <label class="field">
-              <span>Franja vertical (%)</span>
+              <span id="bandCenterLabel">Franja vertical (%)</span>
               <input id="bandY" type="range" min="5" max="95" value="50" />
             </label>
             <label class="field">
-              <span>Grosor de franja (%)</span>
+              <span id="bandThicknessLabel">Grosor de franja (%)</span>
               <input id="bandHeight" type="range" min="2" max="40" value="12" />
             </label>
             <label class="field">
-              <span>Inicio horizontal (%)</span>
+              <span id="rangeStartLabel">Inicio horizontal (%)</span>
               <input id="xStart" type="range" min="0" max="95" value="5" />
             </label>
             <label class="field">
-              <span>Fin horizontal (%)</span>
+              <span id="rangeEndLabel">Fin horizontal (%)</span>
               <input id="xEnd" type="range" min="5" max="100" value="95" />
             </label>
             <label class="field">

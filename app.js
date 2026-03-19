@@ -39,10 +39,15 @@ const elements = {
   clearImageBtn: document.getElementById("clearImageBtn"),
   exportCsvBtn: document.getElementById("exportCsvBtn"),
   savePlotBtn: document.getElementById("savePlotBtn"),
+  orientation: document.getElementById("orientation"),
   bandY: document.getElementById("bandY"),
   bandHeight: document.getElementById("bandHeight"),
   xStart: document.getElementById("xStart"),
   xEnd: document.getElementById("xEnd"),
+  bandCenterLabel: document.getElementById("bandCenterLabel"),
+  bandThicknessLabel: document.getElementById("bandThicknessLabel"),
+  rangeStartLabel: document.getElementById("rangeStartLabel"),
+  rangeEndLabel: document.getElementById("rangeEndLabel"),
   smoothing: document.getElementById("smoothing"),
   nmStart: document.getElementById("nmStart"),
   nmEnd: document.getElementById("nmEnd"),
@@ -53,6 +58,7 @@ const elements = {
   calibrationState: document.getElementById("calibrationState"),
   calibrationHint: document.getElementById("calibrationHint"),
   chartReadout: document.getElementById("chartReadout"),
+  orientationToggle: document.getElementById("orientationToggle"),
 };
 
 const sampleCanvas = document.createElement("canvas");
@@ -84,6 +90,24 @@ function getNumericInput(element, fallback) {
   return Number.isFinite(value) ? value : fallback;
 }
 
+function getOrientation() {
+  return elements.orientation.value === "vertical" ? "vertical" : "horizontal";
+}
+
+function updateOrientationUi() {
+  const vertical = getOrientation() === "vertical";
+  elements.bandCenterLabel.textContent = vertical ? "Franja horizontal (%)" : "Franja vertical (%)";
+  elements.bandThicknessLabel.textContent = vertical ? "Ancho de franja (%)" : "Grosor de franja (%)";
+  elements.rangeStartLabel.textContent = vertical ? "Inicio vertical (%)" : "Inicio horizontal (%)";
+  elements.rangeEndLabel.textContent = vertical ? "Fin vertical (%)" : "Fin horizontal (%)";
+
+  if (elements.orientationToggle) {
+    elements.orientationToggle.querySelectorAll("[data-orientation]").forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.orientation === getOrientation());
+    });
+  }
+}
+
 function updateCalibrationUi() {
   if (state.calibration.picking) {
     elements.calibrationState.textContent = `Esperando ${2 - state.calibration.points.length} clic(s)`;
@@ -112,18 +136,20 @@ function updateCalibrationUi() {
 }
 
 function getBounds(width, height) {
+  const vertical = getOrientation() === "vertical";
   const bandCenter = clamp(getNumericInput(elements.bandY, 50) / 100, 0.05, 0.95);
   const bandHeight = clamp(getNumericInput(elements.bandHeight, 12) / 100, 0.02, 0.4);
   const xStart = clamp(getNumericInput(elements.xStart, 5) / 100, 0, 0.95);
   const xEnd = clamp(getNumericInput(elements.xEnd, 95) / 100, 0.05, 1);
   const start = Math.min(xStart, xEnd - 0.02);
   const end = Math.max(xEnd, start + 0.02);
-  const y = clamp((bandCenter - bandHeight / 2) * height, 0, height - 1);
-  const h = clamp(bandHeight * height, 2, height);
-  const x = clamp(start * width, 0, width - 2);
-  const w = clamp((end - start) * width, 2, width - x);
+  const y = vertical ? clamp(start * height, 0, height - 2) : clamp((bandCenter - bandHeight / 2) * height, 0, height - 1);
+  const h = vertical ? clamp((end - start) * height, 2, height - y) : clamp(bandHeight * height, 2, height);
+  const x = vertical ? clamp((bandCenter - bandHeight / 2) * width, 0, width - 1) : clamp(start * width, 0, width - 2);
+  const w = vertical ? clamp(bandHeight * width, 2, width) : clamp((end - start) * width, 2, width - x);
 
   return {
+    orientation: vertical ? "vertical" : "horizontal",
     x: Math.round(x),
     y: Math.round(y),
     width: Math.round(w),
@@ -156,8 +182,13 @@ function drawOverlay() {
   overlayCtx.strokeRect(bounds.x, bounds.y, bounds.width, bounds.height);
 
   overlayCtx.beginPath();
-  overlayCtx.moveTo(bounds.x, bounds.y + bounds.height / 2);
-  overlayCtx.lineTo(bounds.x + bounds.width, bounds.y + bounds.height / 2);
+  if (bounds.orientation === "vertical") {
+    overlayCtx.moveTo(bounds.x + bounds.width / 2, bounds.y);
+    overlayCtx.lineTo(bounds.x + bounds.width / 2, bounds.y + bounds.height);
+  } else {
+    overlayCtx.moveTo(bounds.x, bounds.y + bounds.height / 2);
+    overlayCtx.lineTo(bounds.x + bounds.width, bounds.y + bounds.height / 2);
+  }
   overlayCtx.strokeStyle = "rgba(255, 209, 102, 0.95)";
   overlayCtx.stroke();
 
@@ -167,14 +198,21 @@ function drawOverlay() {
 
   state.calibration.points.forEach((point, index) => {
     const relative = point.relativePixel;
-    const x = bounds.x + relative * Math.max(1, bounds.width - 1);
     overlayCtx.beginPath();
-    overlayCtx.moveTo(x, bounds.y);
-    overlayCtx.lineTo(x, bounds.y + bounds.height);
+    if (bounds.orientation === "vertical") {
+      const y = bounds.y + relative * Math.max(1, bounds.height - 1);
+      overlayCtx.moveTo(bounds.x, y);
+      overlayCtx.lineTo(bounds.x + bounds.width, y);
+      overlayCtx.fillText(`${point.wavelength.toFixed(1)} nm`, bounds.x + 6, y - 6 + index * 16);
+    } else {
+      const x = bounds.x + relative * Math.max(1, bounds.width - 1);
+      overlayCtx.moveTo(x, bounds.y);
+      overlayCtx.lineTo(x, bounds.y + bounds.height);
+      overlayCtx.fillText(`${point.wavelength.toFixed(1)} nm`, x + 6, bounds.y + 18 + index * 16);
+    }
     overlayCtx.strokeStyle = index === 0 ? "rgba(255, 107, 107, 0.95)" : "rgba(122, 229, 130, 0.95)";
     overlayCtx.lineWidth = 2;
     overlayCtx.stroke();
-    overlayCtx.fillText(`${point.wavelength.toFixed(1)} nm`, x + 6, bounds.y + 18 + index * 16);
   });
 }
 
@@ -220,7 +258,9 @@ function wavelengthFromPixel(pixel, bounds) {
   const nmStart = getNumericInput(elements.nmStart, 380);
   const nmEnd = getNumericInput(elements.nmEnd, 740);
   const span = nmEnd - nmStart || 1;
-  const fraction = bounds.width > 1 ? (pixel - bounds.x) / (bounds.width - 1) : 0;
+  const axisStart = bounds.orientation === "vertical" ? bounds.y : bounds.x;
+  const axisLength = bounds.orientation === "vertical" ? bounds.height : bounds.width;
+  const fraction = axisLength > 1 ? (pixel - axisStart) / (axisLength - 1) : 0;
   return nmStart + fraction * span;
 }
 
@@ -272,22 +312,26 @@ function sampleSpectrum() {
   const blues = [];
   const intensity = [];
   const smoothRadius = getNumericInput(elements.smoothing, 3);
+  const axisLength = bounds.orientation === "vertical" ? bounds.height : bounds.width;
+  const crossLength = bounds.orientation === "vertical" ? bounds.width : bounds.height;
 
-  for (let x = 0; x < bounds.width; x += 1) {
+  for (let axisIndex = 0; axisIndex < axisLength; axisIndex += 1) {
     let r = 0;
     let g = 0;
     let b = 0;
 
-    for (let y = 0; y < bounds.height; y += 1) {
-      const offset = (y * bounds.width + x) * 4;
+    for (let crossIndex = 0; crossIndex < crossLength; crossIndex += 1) {
+      const localX = bounds.orientation === "vertical" ? crossIndex : axisIndex;
+      const localY = bounds.orientation === "vertical" ? axisIndex : crossIndex;
+      const offset = (localY * bounds.width + localX) * 4;
       r += pixels[offset];
       g += pixels[offset + 1];
       b += pixels[offset + 2];
     }
 
-    r /= bounds.height;
-    g /= bounds.height;
-    b /= bounds.height;
+    r /= crossLength;
+    g /= crossLength;
+    b /= crossLength;
 
     reds.push(r);
     greens.push(g);
@@ -301,7 +345,7 @@ function sampleSpectrum() {
   const intensitySmooth = movingAverage(intensity, smoothRadius);
 
   const samples = intensitySmooth.map((value, index) => {
-    const pixel = bounds.x + index;
+    const pixel = (bounds.orientation === "vertical" ? bounds.y : bounds.x) + index;
     return {
       pixel,
       wavelength: wavelengthFromPixel(pixel, bounds),
@@ -690,7 +734,7 @@ function beginCalibrationPick() {
   state.calibration.points = [];
   updateCalibrationUi();
   drawOverlay();
-  setStatus("Selecciona dos lineas conocidas sobre la imagen del espectro.");
+  setStatus("Selecciona dos lineas conocidas sobre la imagen del espectro o sobre la grafica.");
 }
 
 function resetCalibration() {
@@ -724,8 +768,12 @@ function handleOverlayClick(event) {
     return;
   }
 
-  const relative = clamp((clickX - bounds.x) / Math.max(1, bounds.width - 1), 0, 1);
-  const pixel = state.latestSpectrum.bounds.x + relative * Math.max(1, state.latestSpectrum.bounds.width - 1);
+  const relative = bounds.orientation === "vertical"
+    ? clamp((clickY - bounds.y) / Math.max(1, bounds.height - 1), 0, 1)
+    : clamp((clickX - bounds.x) / Math.max(1, bounds.width - 1), 0, 1);
+  const axisStart = bounds.orientation === "vertical" ? state.latestSpectrum.bounds.y : state.latestSpectrum.bounds.x;
+  const axisLength = bounds.orientation === "vertical" ? state.latestSpectrum.bounds.height : state.latestSpectrum.bounds.width;
+  const pixel = axisStart + relative * Math.max(1, axisLength - 1);
   const wavelengthField = state.calibration.points.length === 0 ? elements.refWavelength1 : elements.refWavelength2;
   const wavelength = getNumericInput(wavelengthField, 0);
 
@@ -861,6 +909,19 @@ function bindEvents() {
   elements.chart.addEventListener("mousemove", handleChartMove);
   elements.chart.addEventListener("mouseleave", handleChartLeave);
   elements.chart.addEventListener("click", handleChartClick);
+  elements.orientationToggle.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-orientation]");
+    if (!button) {
+      return;
+    }
+
+    elements.orientation.value = button.dataset.orientation;
+    updateOrientationUi();
+    drawOverlay();
+    if (state.latestSpectrum) {
+      refreshSpectrum();
+    }
+  });
 
   elements.cameraSelect.addEventListener("change", () => {
     if (state.stream) {
@@ -869,6 +930,7 @@ function bindEvents() {
   });
 
   [
+    elements.orientation,
     elements.bandY,
     elements.bandHeight,
     elements.xStart,
@@ -878,6 +940,9 @@ function bindEvents() {
     elements.nmEnd,
   ].forEach((input) => {
     input.addEventListener("input", () => {
+      if (input === elements.orientation) {
+        updateOrientationUi();
+      }
       drawOverlay();
       if (state.latestSpectrum) {
         refreshSpectrum();
@@ -911,6 +976,7 @@ function bindEvents() {
 }
 
 bindEvents();
+updateOrientationUi();
 updateCalibrationUi();
 drawOverlay();
 drawChart(null);
