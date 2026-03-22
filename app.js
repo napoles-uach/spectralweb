@@ -8,10 +8,11 @@ const state = {
   imageUrl: null,
   calibration: {
     active: false,
-    picking: false,
+    guidesVisible: false,
     points: [],
     slope: null,
     intercept: null,
+    draggingIndex: null,
   },
   chartHover: null,
   chartGeometry: null,
@@ -54,6 +55,7 @@ const elements = {
   refWavelength1: document.getElementById("refWavelength1"),
   refWavelength2: document.getElementById("refWavelength2"),
   startCalibrationBtn: document.getElementById("startCalibrationBtn"),
+  applyCalibrationBtn: document.getElementById("applyCalibrationBtn"),
   resetCalibrationBtn: document.getElementById("resetCalibrationBtn"),
   calibrationState: document.getElementById("calibrationState"),
   calibrationHint: document.getElementById("calibrationHint"),
@@ -109,12 +111,13 @@ function updateOrientationUi() {
 }
 
 function updateCalibrationUi() {
-  if (state.calibration.picking) {
-    elements.calibrationState.textContent = `Esperando ${2 - state.calibration.points.length} clic(s)`;
+  if (state.calibration.guidesVisible) {
+    elements.calibrationState.textContent = state.calibration.active ? "Calibrado" : "Guias activas";
     elements.calibrationHint.textContent =
-      "Haz clic sobre dos lineas conocidas del espectro, ya sea en la franja de la imagen o directamente en la grafica.";
-    elements.startCalibrationBtn.textContent = "Cancelar seleccion";
-    elements.resetCalibrationBtn.disabled = !state.calibration.active;
+      "Arrastra la guia roja y la azul sobre los picos correspondientes en la imagen o en la grafica y luego aplica la calibracion.";
+    elements.startCalibrationBtn.textContent = "Ocultar guias";
+    elements.applyCalibrationBtn.disabled = state.calibration.points.length !== 2;
+    elements.resetCalibrationBtn.disabled = !state.calibration.active && state.calibration.points.length === 0;
     return;
   }
 
@@ -123,15 +126,17 @@ function updateCalibrationUi() {
     const second = state.calibration.points[1];
     elements.calibrationState.textContent = "Calibrado";
     elements.calibrationHint.textContent = `Referencias en pixeles ${first.pixel.toFixed(1)} y ${second.pixel.toFixed(1)}.`;
-    elements.startCalibrationBtn.textContent = "Recalibrar";
+    elements.startCalibrationBtn.textContent = "Mostrar guias";
+    elements.applyCalibrationBtn.disabled = true;
     elements.resetCalibrationBtn.disabled = false;
     return;
   }
 
   elements.calibrationState.textContent = "Manual";
   elements.calibrationHint.textContent =
-    "Captura un espectro, escribe dos longitudes conocidas y luego haz clic sobre esas dos lineas en la imagen o en la grafica.";
-  elements.startCalibrationBtn.textContent = "Seleccionar 2 lineas";
+    "Captura un espectro, escribe dos longitudes conocidas, coloca la guia roja y la azul sobre los picos y luego aplica la calibracion.";
+  elements.startCalibrationBtn.textContent = "Mostrar guias";
+  elements.applyCalibrationBtn.disabled = true;
   elements.resetCalibrationBtn.disabled = true;
 }
 
@@ -210,7 +215,7 @@ function drawOverlay() {
       overlayCtx.lineTo(x, bounds.y + bounds.height);
       overlayCtx.fillText(`${point.wavelength.toFixed(1)} nm`, x + 6, bounds.y + 18 + index * 16);
     }
-    overlayCtx.strokeStyle = index === 0 ? "rgba(255, 107, 107, 0.95)" : "rgba(122, 229, 130, 0.95)";
+    overlayCtx.strokeStyle = index === 0 ? "rgba(255, 107, 107, 0.95)" : "rgba(102, 166, 255, 0.95)";
     overlayCtx.lineWidth = 2;
     overlayCtx.stroke();
   });
@@ -288,6 +293,28 @@ function rebuildCalibration() {
   state.calibration.intercept = first.wavelength - state.calibration.slope * first.pixel;
   state.calibration.active = true;
   updateCalibrationUi();
+}
+
+function createDefaultCalibrationPoints(bounds) {
+  const references = [getNumericInput(elements.refWavelength1, 436), getNumericInput(elements.refWavelength2, 546)];
+  const relatives = [0.3, 0.7];
+  state.calibration.points = relatives.map((relative, index) => {
+    const axisStart = bounds.orientation === "vertical" ? bounds.y : bounds.x;
+    const axisLength = bounds.orientation === "vertical" ? bounds.height : bounds.width;
+    return {
+      pixel: axisStart + relative * Math.max(1, axisLength - 1),
+      relativePixel: relative,
+      wavelength: references[index],
+    };
+  });
+}
+
+function syncCalibrationReferences() {
+  if (state.calibration.points.length !== 2) {
+    return;
+  }
+  state.calibration.points[0].wavelength = getNumericInput(elements.refWavelength1, 436);
+  state.calibration.points[1].wavelength = getNumericInput(elements.refWavelength2, 546);
 }
 
 function sampleSpectrum() {
@@ -468,7 +495,7 @@ function drawChart(spectrum) {
     chartCtx.beginPath();
     chartCtx.moveTo(x, padding.top);
     chartCtx.lineTo(x, padding.top + plotHeight);
-    chartCtx.strokeStyle = index === 0 ? "rgba(255, 107, 107, 0.9)" : "rgba(122, 229, 130, 0.9)";
+    chartCtx.strokeStyle = index === 0 ? "rgba(255, 107, 107, 0.9)" : "rgba(102, 166, 255, 0.9)";
     chartCtx.lineWidth = 1.5;
     chartCtx.stroke();
   });
@@ -716,43 +743,50 @@ function clearImage() {
   drawOverlay();
 }
 
-function beginCalibrationPick() {
+function toggleCalibrationGuides() {
   if (!state.latestSpectrum) {
     setStatus("Primero captura un espectro para poder calibrarlo.");
     return;
   }
 
-  if (state.calibration.picking) {
-    state.calibration.picking = false;
-    state.calibration.points = state.calibration.active ? state.calibration.points.slice(0, 2) : [];
+  if (state.calibration.guidesVisible) {
+    state.calibration.guidesVisible = false;
+    state.calibration.draggingIndex = null;
     updateCalibrationUi();
     drawOverlay();
+    if (state.latestSpectrum) {
+      drawChart(state.latestSpectrum);
+    }
     return;
   }
 
-  state.calibration.picking = true;
-  state.calibration.points = [];
+  state.calibration.guidesVisible = true;
+  if (state.calibration.points.length !== 2) {
+    createDefaultCalibrationPoints(state.latestSpectrum.bounds);
+  } else {
+    syncCalibrationReferences();
+  }
   updateCalibrationUi();
-  drawOverlay();
-  setStatus("Selecciona dos lineas conocidas sobre la imagen del espectro o sobre la grafica.");
+  refreshSpectrum();
+  setStatus("Guias activas. Arrastra la roja y la azul hasta los picos conocidos.");
 }
 
 function resetCalibration() {
   state.calibration.active = false;
-  state.calibration.picking = false;
+  state.calibration.guidesVisible = false;
   state.calibration.points = [];
   state.calibration.slope = null;
   state.calibration.intercept = null;
+  state.calibration.draggingIndex = null;
   updateCalibrationUi();
   refreshSpectrum();
   setStatus("Calibracion eliminada. Se usa de nuevo el rango manual.");
 }
 
-function handleOverlayClick(event) {
-  if (!state.calibration.picking || !state.latestSpectrum) {
-    return;
+function updateGuidePositionFromOverlay(event, lockedIndex = null) {
+  if (!state.calibration.guidesVisible || !state.latestSpectrum || state.calibration.points.length !== 2) {
+    return false;
   }
-
   const rect = elements.overlay.getBoundingClientRect();
   const clickX = event.clientX - rect.left;
   const clickY = event.clientY - rect.top;
@@ -764,8 +798,7 @@ function handleOverlayClick(event) {
     clickY < bounds.y ||
     clickY > bounds.y + bounds.height
   ) {
-    setStatus("Haz clic dentro de la franja de muestreo.");
-    return;
+    return false;
   }
 
   const relative = bounds.orientation === "vertical"
@@ -774,27 +807,20 @@ function handleOverlayClick(event) {
   const axisStart = bounds.orientation === "vertical" ? state.latestSpectrum.bounds.y : state.latestSpectrum.bounds.x;
   const axisLength = bounds.orientation === "vertical" ? state.latestSpectrum.bounds.height : state.latestSpectrum.bounds.width;
   const pixel = axisStart + relative * Math.max(1, axisLength - 1);
-  const wavelengthField = state.calibration.points.length === 0 ? elements.refWavelength1 : elements.refWavelength2;
-  const wavelength = getNumericInput(wavelengthField, 0);
-
-  state.calibration.points.push({
-    pixel,
-    relativePixel: relative,
-    wavelength,
-  });
-
-  if (state.calibration.points.length === 2) {
-    state.calibration.points.sort((a, b) => a.pixel - b.pixel);
-    state.calibration.picking = false;
-    rebuildCalibration();
-    refreshSpectrum();
-    setStatus("Calibracion aplicada con dos referencias.");
-    return;
+  let index = lockedIndex;
+  if (index === null) {
+    index =
+      Math.abs(relative - state.calibration.points[0].relativePixel) <=
+      Math.abs(relative - state.calibration.points[1].relativePixel)
+        ? 0
+        : 1;
   }
-
+  state.calibration.points[index].relativePixel = relative;
+  state.calibration.points[index].pixel = pixel;
+  syncCalibrationReferences();
+  refreshSpectrum();
   updateCalibrationUi();
-  drawOverlay();
-  setStatus("Primera referencia registrada. Haz clic en la segunda linea.");
+  return true;
 }
 
 function sampleFromChartEvent(event) {
@@ -855,31 +881,23 @@ function handleChartClick(event) {
 
   state.chartHover = hover;
 
-  if (state.calibration.picking) {
-    const wavelengthField = state.calibration.points.length === 0 ? elements.refWavelength1 : elements.refWavelength2;
-    const wavelength = getNumericInput(wavelengthField, 0);
+  if (state.calibration.guidesVisible) {
     const bounds = state.latestSpectrum.bounds;
-    const relativePixel = bounds.width > 1 ? (hover.sample.pixel - bounds.x) / (bounds.width - 1) : 0;
-
-    state.calibration.points.push({
-      pixel: hover.sample.pixel,
-      relativePixel,
-      wavelength,
-    });
-
-    if (state.calibration.points.length === 2) {
-      state.calibration.points.sort((a, b) => a.pixel - b.pixel);
-      state.calibration.picking = false;
-      rebuildCalibration();
-      refreshSpectrum();
-      setStatus("Calibracion aplicada desde la grafica.");
-      return;
-    }
-
+    const axisStart = bounds.orientation === "vertical" ? bounds.y : bounds.x;
+    const axisLength = bounds.orientation === "vertical" ? bounds.height : bounds.width;
+    const relativePixel = axisLength > 1 ? (hover.sample.pixel - axisStart) / (axisLength - 1) : 0;
+    const index =
+      Math.abs(relativePixel - state.calibration.points[0].relativePixel) <=
+      Math.abs(relativePixel - state.calibration.points[1].relativePixel)
+        ? 0
+        : 1;
+    state.calibration.points[index].pixel = hover.sample.pixel;
+    state.calibration.points[index].relativePixel = relativePixel;
+    syncCalibrationReferences();
     updateCalibrationUi();
     drawOverlay();
     drawChart(state.latestSpectrum);
-    setStatus("Primer punto tomado desde la grafica. Haz clic en el segundo pico.");
+    setStatus(`Guia ${index === 0 ? "roja" : "azul"} ajustada desde la grafica.`);
     return;
   }
 
@@ -895,6 +913,18 @@ function handleChartClick(event) {
   drawChart(state.latestSpectrum);
 }
 
+function applyCalibration() {
+  if (state.calibration.points.length !== 2) {
+    setStatus("Primero coloca ambas guias sobre los picos conocidos.");
+    return;
+  }
+  syncCalibrationReferences();
+  state.calibration.points.sort((a, b) => a.pixel - b.pixel);
+  rebuildCalibration();
+  refreshSpectrum();
+  setStatus("Calibracion aplicada con las dos guias.");
+}
+
 function bindEvents() {
   elements.startCameraBtn.addEventListener("click", () => startCamera(elements.cameraSelect.value));
   elements.stopCameraBtn.addEventListener("click", stopCamera);
@@ -903,9 +933,37 @@ function bindEvents() {
   elements.exportCsvBtn.addEventListener("click", exportCsv);
   elements.savePlotBtn.addEventListener("click", savePlot);
   elements.clearImageBtn.addEventListener("click", clearImage);
-  elements.startCalibrationBtn.addEventListener("click", beginCalibrationPick);
+  elements.startCalibrationBtn.addEventListener("click", toggleCalibrationGuides);
+  elements.applyCalibrationBtn.addEventListener("click", applyCalibration);
   elements.resetCalibrationBtn.addEventListener("click", resetCalibration);
-  elements.overlay.addEventListener("click", handleOverlayClick);
+  elements.overlay.addEventListener("mousedown", (event) => {
+    if (!state.calibration.guidesVisible || state.calibration.points.length !== 2) {
+      return;
+    }
+    const rect = elements.overlay.getBoundingClientRect();
+    const bounds = getBounds(rect.width, rect.height);
+    const clickX = event.clientX - rect.left;
+    const clickY = event.clientY - rect.top;
+    const guidePositions = state.calibration.points.map((point) =>
+      bounds.orientation === "vertical"
+        ? bounds.y + point.relativePixel * Math.max(1, bounds.height - 1)
+        : bounds.x + point.relativePixel * Math.max(1, bounds.width - 1)
+    );
+    const distances = guidePositions.map((position) =>
+      Math.abs((bounds.orientation === "vertical" ? clickY : clickX) - position)
+    );
+    state.calibration.draggingIndex = distances[0] <= distances[1] ? 0 : 1;
+    updateGuidePositionFromOverlay(event, state.calibration.draggingIndex);
+  });
+  elements.overlay.addEventListener("mousemove", (event) => {
+    if (state.calibration.draggingIndex === null) {
+      return;
+    }
+    updateGuidePositionFromOverlay(event, state.calibration.draggingIndex);
+  });
+  window.addEventListener("mouseup", () => {
+    state.calibration.draggingIndex = null;
+  });
   elements.chart.addEventListener("mousemove", handleChartMove);
   elements.chart.addEventListener("mouseleave", handleChartLeave);
   elements.chart.addEventListener("click", handleChartClick);
@@ -953,10 +1011,15 @@ function bindEvents() {
   [elements.refWavelength1, elements.refWavelength2].forEach((input) => {
     input.addEventListener("input", () => {
       if (state.calibration.active && state.calibration.points.length === 2) {
-        state.calibration.points[0].wavelength = getNumericInput(elements.refWavelength1, 0);
-        state.calibration.points[1].wavelength = getNumericInput(elements.refWavelength2, 0);
+        syncCalibrationReferences();
         rebuildCalibration();
         refreshSpectrum();
+      } else if (state.calibration.points.length === 2) {
+        syncCalibrationReferences();
+        drawOverlay();
+        if (state.latestSpectrum) {
+          drawChart(state.latestSpectrum);
+        }
       }
     });
   });
